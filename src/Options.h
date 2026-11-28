@@ -5,7 +5,7 @@ namespace NLB::Options
 
 	namespace Defaults
 	{
-		inline constexpr bool  ignoreLimits = true;
+		inline constexpr bool  ignoreLimits = false;
 		inline constexpr float maxSurcharge = 0.5f;
 		inline constexpr float maxDiscount = 0.15f;
 	}

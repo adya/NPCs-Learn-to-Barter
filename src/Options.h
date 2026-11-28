@@ -3,16 +3,27 @@
 namespace NLB::Options
 {
 
-	inline bool ignoreLimits = true;
+	namespace Defaults
+	{
+		inline constexpr bool  ignoreLimits = true;
+		inline constexpr float maxSurcharge = 0.5f;
+		inline constexpr float maxDiscount = 0.15f;
+	}
 
-	inline float maxSurcharge = 0.5f;
+	inline bool ignoreLimits = Defaults::ignoreLimits;
 
-	inline float maxDiscount = 0.15f;
+	inline float maxSurcharge = Defaults::maxSurcharge;
+
+	inline float maxDiscount = Defaults::maxDiscount;
 
 	// TODO: Use fMinBuyMult instead of this option.
 	inline float parityBaseline = 1.0f;  // Baseline that offsets whole "fair" formula. This is the multiplier to be used when both partiers have the same skill.
 
+	/// Reads options from the INI. Missing values keep their defaults.
 	void Load();
+
+	/// Writes options to the INI. Only values that differ from defaults are stored.
+	void Save();
 }
 
 namespace NLB::Settings

@@ -1,10 +1,16 @@
 #include "Hooks.h"
+#include "MCPMenu.h"
+#include "Options.h"
 
 // ReSharper disable once CppParameterMayBeConstPtrOrRef
 void MessageHandler(SKSE::MessagingInterface::Message* a_message) {
 	switch (a_message->type) {
 	case SKSE::MessagingInterface::kPostLoad:
+		NLB::Options::Load();
 		NLB::Install();
+		break;
+	case SKSE::MessagingInterface::kDataLoaded:
+		NLB::Menu::Register();
 		break;
 	default:
 		break;

@@ -29,6 +29,9 @@ namespace NLB
 			"E8 ?? ?? ?? ?? 48 89 74 24 68 48 8D 54 24 68">
 			signature{};
 
+		static inline void pre_hook() { logger::debug("Installing skill-based scaling logic..."); }
+		static inline void post_hook() { logger::info("🪝 Installed skill-based scaling logic"); }
+
 		static void thunk(float clampedSpeech, float* buyMult, float* sellMult) {
 			if (auto merchant = GetMerchant(); merchant) {
 				logger::info("");
@@ -150,6 +153,8 @@ namespace NLB
 
 		/// Disables min/maxing of buyMult.
 		static void pre_hook() {
+			logger::debug("Installing buying logic...");
+
 			const auto base = relocation.address();
 
 			if (REL::Module::IsAE()) {
@@ -185,6 +190,8 @@ namespace NLB
 				// movaps  xmm0, xmm1
 			}
 		}
+
+		static inline void post_hook() { logger::info("🪝 Installed buying logic"); }
 
 		static void thunk(RE::BGSEntryPoint::ENTRY_POINT ep, RE::Actor* player, RE::Actor* merchant, float* mult) {
 			logger::info("Player Buy Mult: {}", *mult);
@@ -235,6 +242,8 @@ namespace NLB
 
 		/// Disables min/maxing of sellMult.
 		static void pre_hook() {
+			logger::debug("Installing selling logic...");
+
 			const auto base = relocation.address();
 
 			if (REL::Module::IsAE()) {
@@ -273,6 +282,8 @@ namespace NLB
 			}
 		}
 
+		static inline void post_hook() { logger::info("🪝 Installed selling logic"); }
+
 		static void thunk(RE::BGSEntryPoint::ENTRY_POINT ep, RE::Actor* player, RE::Actor* merchant, float* mult) {
 			logger::info("Player Sell Mult: {}", *mult);
 			func(ep, player, merchant, mult);
@@ -304,12 +315,7 @@ namespace NLB
 		logger::info("{:*^40}", "HOOKS");
 
 		stl::install_hook<CalculateBaseFactor>();
-		logger::info("Installed skill-based scaling logic");
-
 		stl::install_hook<ApplyPerkEntries_Buy>();
-		logger::info("Installed buying logic");
-
 		stl::install_hook<ApplyPerkEntries_Sell>();
-		logger::info("Installed selling logic");
 	}
 }

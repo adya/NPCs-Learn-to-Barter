@@ -1,26 +1,42 @@
 #include "Hooks.h"
+#include "Hooking.h"
 #include "Options.h"
 
 namespace NLB
 {
 	static RE::Actor* GetMerchant() {
-		REL::Relocation<RE::ActorHandle*> merchant{ RELOCATION_ID(519283, 405823) };
+		static REL::Relocation<RE::ActorHandle*> merchant{ REL::RelocationID(519283, 405823) };
 		if (auto m = *merchant; m) {
 			return m.get().get();
 		}
 		return nullptr;
 	}
 
-	struct CalculateBaseFactor
+	/// Base for hooks inside the function that calculates barter multipliers.
+	struct BarterMenuHook
 	{
+		static inline constexpr REL::VariantID relocation{ 50001, 50945, 0x87C000 };
+	};
+
+	struct CalculateBaseFactor : BarterMenuHook
+	{
+		static inline constexpr REL::VariantOffset offset{ 0x4E8, 0x7B3, 0x4EA };
+
+		// call; mov [rsp+??], rsi (rdi in AE); lea rdx, [rsp+??]
+		static inline constexpr VariantSignature<
+			"E8 ?? ?? ?? ?? 48 89 74 24 68 48 8D 54 24 68",
+			"E8 ?? ?? ?? ?? 48 89 7C 24 30 48 8D 54 24 30",
+			"E8 ?? ?? ?? ?? 48 89 74 24 68 48 8D 54 24 68">
+			signature{};
+
 		static void thunk(float clampedSpeech, float* buyMult, float* sellMult) {
 			if (auto merchant = GetMerchant(); merchant) {
 				logger::info("");
 				logger::info("{:*^40}", "BARTER");
 				logger::info("Merchant: {}", *merchant);
 
-				const float merchantSpeech = merchant->GetActorValue(RE::ActorValue::kSpeech);
-				const float playerSpeech = RE::PlayerCharacter::GetSingleton()->GetActorValue(RE::ActorValue::kSpeech);
+				const float merchantSpeech = merchant->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeech);
+				const float playerSpeech = RE::PlayerCharacter::GetSingleton()->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeech);
 
 				logger::info("");
 				logger::info("Merchant Speech: {}", merchantSpeech);
@@ -67,12 +83,12 @@ namespace NLB
 					logger::info("B1: {}", B1);
 					logger::info("B2: {}", B2);
 
-					*buyMult = B2 - (B2 - B1) * min(playerSpeech, 100.0f) * 0.01f;
+					*buyMult = B2 - (B2 - B1) * std::min(playerSpeech, 100.0f) * 0.01f;
 					*sellMult = 1.0f / *buyMult;
 
 					if (!Options::ignoreLimits) {
-						*buyMult = max(*buyMult, Settings::fBarterBuyMin());
-						*sellMult = min(*sellMult, Settings::fBarterSellMax());
+						*buyMult = std::max(*buyMult, Settings::fBarterBuyMin());
+						*sellMult = std::min(*sellMult, Settings::fBarterSellMax());
 					}
 				} else {  // This uses "fair" formula where equal skills means that both parties get a baseline price (100% by default)
 
@@ -115,9 +131,62 @@ namespace NLB
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	struct ApplyPerkEntries_Buy
+	struct ApplyPerkEntries_Buy : BarterMenuHook
 	{
-		static void thunk(RE::BGSPerkEntry::EntryPoint ep, RE::Actor* player, RE::Actor* merchant, float* mult) {
+		static inline constexpr REL::VariantOffset offset{ 0x51C, 0x7EA, 0x51E };
+
+		// Covers the call and all the code up to the end of buyMult clamping, which is patched in pre_hook.
+		// The second call within it is the ApplyPerkEntries_Sell hook site, so its displacement is wildcarded.
+		static inline constexpr VariantSignature<
+			"E8 ?? ?? ?? ?? 4C 8D 4D 68 4C 8B C3 48 8B 15 ?? ?? ?? ?? B9 3C 00 00 00 E8 ?? ?? ?? ?? "
+			"F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 4D 70 0F 2F C1 77 03 0F 28 C1 "
+			"0F 2F 05 ?? ?? ?? ?? 73 08 F3 0F 10 05 ?? ?? ?? ?? F3 0F 11 45 70",
+			"E8 ?? ?? ?? ?? 4C 8D 8D 98 00 00 00 4C 8B C3 48 8B 15 ?? ?? ?? ?? B9 3C 00 00 00 E8 ?? ?? ?? ?? "
+			"F3 0F 10 0D ?? ?? ?? ?? F3 0F 5F 8D A0 00 00 00 F3 0F 5F 0D ?? ?? ?? ?? F3 0F 11 8D A0 00 00 00",
+			"E8 ?? ?? ?? ?? 4C 8D 4D 68 4C 8B C3 48 8B 15 ?? ?? ?? ?? B9 3C 00 00 00 E8 ?? ?? ?? ?? "
+			"F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 4D 70 0F 2F C1 77 03 0F 28 C1 "
+			"0F 2F 05 ?? ?? ?? ?? 73 08 F3 0F 10 05 ?? ?? ?? ?? F3 0F 11 45 70">
+			signature{};
+
+		/// Disables min/maxing of buyMult.
+		static void pre_hook() {
+			const auto base = relocation.address();
+
+			if (REL::Module::IsAE()) {
+				// maxss xmm1, [rbp+0A0h] (F3 0F 5F 8D A0 00 00 00)
+				//                               vv
+				// movss xmm1, [rbp+0A0h] (F3 0F 10 8D A0 00 00 00)
+				REL::safe_fill(base + 0x814, 0x10, 1);
+
+				// Erase this:
+				// maxss xmm1, cs:gFloatOne (F3 0F 5F 0D ?? ?? ?? ??)
+				REL::safe_fill(base + 0x81A, REL::NOP, 8);
+			} else {
+				// SE and VR don't use maxss instruction and instead do it with ifs, so disabling it is a bit more complicated.
+				const auto clamp = base + REL::VariantOffset{ 0x539, 0, 0x53B }.offset();
+
+				// Erase this:
+				// movss   xmm0, cs:fMinBuyMult
+				REL::safe_fill(clamp, REL::NOP, 8);
+
+				// Erase these:
+				// comiss  xmm0, xmm1     (0F 2F C1)
+				// ja      short          (77 03)
+				REL::safe_fill(clamp + 0xD, REL::NOP, 5);
+
+				// Erase these:
+				// comiss  xmm0, cs:fOne  (0F 2F 05 ?? ?? ?? ??)
+				// jnb     short          (73 08)
+				// movss   xmm0, cs:fOne  (F3 0F 10 05 ?? ?? ?? ??)
+				REL::safe_fill(clamp + 0x15, REL::NOP, 0x11);
+
+				// After the above, we should only have (where [rbp+112] is our buyMult):
+				// movss   xmm1, [rbp+112]
+				// movaps  xmm0, xmm1
+			}
+		}
+
+		static void thunk(RE::BGSEntryPoint::ENTRY_POINT ep, RE::Actor* player, RE::Actor* merchant, float* mult) {
 			logger::info("Player Buy Mult: {}", *mult);
 			func(ep, player, merchant, mult);
 			logger::info("Player Buy Mult with Perks: {}", *mult);
@@ -129,16 +198,16 @@ namespace NLB
 #endif
 			float sellMult = 1.0f;
 
-			func(RE::BGSPerkEntry::EntryPoint::kModSellPrices, merchant, player, &sellMult);
+			func(RE::BGSEntryPoint::ENTRY_POINT::kModSellPrices, merchant, player, &sellMult);
 			logger::info("");
 			logger::info("Merchant Sell Mult: {}", sellMult);
 
-			func(RE::BGSPerkEntry::EntryPoint::kModSellPrices, merchant, player, mult);
+			func(RE::BGSEntryPoint::ENTRY_POINT::kModSellPrices, merchant, player, mult);
 			logger::info("");
 			logger::info("Merged Buy Mult: {}", *mult);
 
 			if (!Options::ignoreLimits) {
-				*mult = max(*mult, Settings::fMinBuyMult());
+				*mult = std::max(*mult, Settings::fMinBuyMult());
 			}
 			logger::info("{:-^40}", "");
 		}
@@ -146,9 +215,65 @@ namespace NLB
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	struct ApplyPerkEntries_Sell
+	struct ApplyPerkEntries_Sell : BarterMenuHook
 	{
-		static void thunk(RE::BGSPerkEntry::EntryPoint ep, RE::Actor* player, RE::Actor* merchant, float* mult) {
+		static inline constexpr REL::VariantOffset offset{ 0x534, 0x805, 0x536 };
+
+		// Covers the call and the sellMult clamping, which is patched in pre_hook.
+		// The buyMult clamping in between is wildcarded, since ApplyPerkEntries_Buy has already verified and patched it.
+		static inline constexpr VariantSignature<
+			"E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? "
+			"F3 0F 11 45 70 F3 0F 10 0D ?? ?? ?? ?? F3 0F 10 55 68 0F 2F CA 72 03 0F 28 CA "
+			"0F 2F 0D ?? ?? ?? ?? 76 09 C7 45 68 00 00 80 3F EB 05 F3 0F 11 4D 68",
+			"E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? "
+			"F3 0F 11 8D A0 00 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 5D 85 98 00 00 00 "
+			"F3 0F 5D 05 ?? ?? ?? ?? F3 0F 11 85 98 00 00 00",
+			"E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? "
+			"F3 0F 11 45 70 F3 0F 10 0D ?? ?? ?? ?? F3 0F 10 55 68 0F 2F CA 72 03 0F 28 CA "
+			"0F 2F 0D ?? ?? ?? ?? 76 09 C7 45 68 00 00 80 3F EB 05 F3 0F 11 4D 68">
+			signature{};
+
+		/// Disables min/maxing of sellMult.
+		static void pre_hook() {
+			const auto base = relocation.address();
+
+			if (REL::Module::IsAE()) {
+				// minss xmm0, [rbp+98h] (F3 0F 5D 85 98 00 00 00)
+				//                              vv
+				// movss xmm0, [rbp+98h] (F3 0F 10 85 98 00 00 00)
+				REL::safe_fill(base + 0x834, 0x10, 1);
+
+				// Erase this:
+				// minss xmm0, cs:gFloatOne (F3 0F 5D 05 ?? ?? ?? ??)
+				REL::safe_fill(base + 0x83A, REL::NOP, 8);
+			} else {
+				// SE and VR don't use minss instruction and instead do it with ifs, so disabling it is a bit more complicated.
+				const auto clamp = base + REL::VariantOffset{ 0x564, 0, 0x566 }.offset();
+
+				// Erase this:
+				// movss   xmm1, cs:fMaxSellMult
+				REL::safe_fill(clamp, REL::NOP, 8);
+
+				// Erase these:
+				// comiss  xmm1, xmm2     (0F 2F CA)
+				// jb      short          (72 03)
+				REL::safe_fill(clamp + 0xD, REL::NOP, 5);
+
+				// Erase these:
+				// comiss  xmm1, cs:fOne       (0F 2F 0D ?? ?? ?? ??)
+				// jbe     short               (76 09)
+				// mov     [rbp+68h], 1.0f     (C7 45 68 00 00 80 3F)
+				// jmp     short               (EB 05)
+				REL::safe_fill(clamp + 0x15, REL::NOP, 0x12);
+
+				// After the above, we should only have (where [rbp+104] is our sellMult):
+				// movss   xmm2, [rbp+104]
+				// movaps  xmm1, xmm2
+				// movss   [rbp+104], xmm1
+			}
+		}
+
+		static void thunk(RE::BGSEntryPoint::ENTRY_POINT ep, RE::Actor* player, RE::Actor* merchant, float* mult) {
 			logger::info("Player Sell Mult: {}", *mult);
 			func(ep, player, merchant, mult);
 			logger::info("Player Sell Mult with Perks: {}", *mult);
@@ -159,16 +284,16 @@ namespace NLB
 #endif
 			float buyMult = 1.0f;
 
-			func(RE::BGSPerkEntry::EntryPoint::kModBuyPrices, merchant, player, &buyMult);
+			func(RE::BGSEntryPoint::ENTRY_POINT::kModBuyPrices, merchant, player, &buyMult);
 			logger::info("");
 			logger::info("Merchant Buy Mult: {}", buyMult);
 
-			func(RE::BGSPerkEntry::EntryPoint::kModBuyPrices, merchant, player, mult);
+			func(RE::BGSEntryPoint::ENTRY_POINT::kModBuyPrices, merchant, player, mult);
 			logger::info("");
 			logger::info("Merged Sell Mult: {}", *mult);
 
 			if (!Options::ignoreLimits) {
-				*mult = min(*mult, Settings::fMaxSellMult());
+				*mult = std::min(*mult, Settings::fMaxSellMult());
 			}
 		}
 
@@ -178,154 +303,13 @@ namespace NLB
 	void Install() {
 		logger::info("{:*^40}", "HOOKS");
 
-		const REL::Relocation<std::uintptr_t> barterMenu{ RELOCATION_ID(50001, 50945) };
-
-		stl::write_thunk_call<CalculateBaseFactor>(barterMenu.address() + OFFSET(0x4E8, 0x7B3));
-
+		stl::install_hook<CalculateBaseFactor>();
 		logger::info("Installed skill-based scaling logic");
 
-		stl::write_thunk_call<ApplyPerkEntries_Buy>(barterMenu.address() + OFFSET(0x51C, 0x7EA));
-
-		// Disable min/maxing of buyMult
-#ifdef SKYRIM_AE
-		// maxss xmm1, [rbp+0A0h] (F3 0F 5F 8D A0 00 00 00)
-		//                               vv
-		// movss xmm1, [rbp+0A0h] (F3 0F 10 8D A0 00 00 00)
-		REL::safe_fill(barterMenu.address() + 0x814, 0x10, 1);
-
-		// Erase this:
-		// maxss xmm1, cs:gFloatOne (F3 0F 5F 0D 56 B3 D8 00)
-		REL::safe_fill(barterMenu.address() + 0x81A, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x81B, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x81C, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x81D, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x81E, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x81F, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x820, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x821, 0x90, 1);
-#else
-		// In SE they don't use maxss instruction and instead do it with ifs, so disabling it is a bit more complicated.
-
-		// Erase this:
-		// movss   xmm0, cs:fMinBuyMult_141DE8458 (F3 0F 10 05 E7 62 59 01)
-		REL::safe_fill(barterMenu.address() + 0x539, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x53A, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x53B, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x53C, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x53D, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x53E, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x53F, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x540, 0x90, 1);
-
-		// Erase these:
-		// comiss  xmm0, xmm1     (0F 2F C1)
-		// ja short loc_14085217E (77 03)
-		REL::safe_fill(barterMenu.address() + 0x546, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x547, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x548, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x549, 0x90, 1);
-
-		// Erase these:
-		// comiss  xmm0, cs:fOne_1415232D8 (0F 2F 05 53 11 CD 00)
-		// jnb short loc_14085218F         (73 08)
-		// movss xmm0, cs : fOne_1415232D8 (F3 0F 10 05 49 11 CD 00)
-		REL::safe_fill(barterMenu.address() + 0x54A, 0x90, 1);
-
-		REL::safe_fill(barterMenu.address() + 0x54E, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x54F, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x550, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x551, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x552, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x553, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x554, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x555, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x556, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x557, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x558, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x559, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x55A, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x55B, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x55C, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x55D, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x55E, 0x90, 1);
-
-		// After the above, we should only have (where [rbp + 112] is our buyMult):
-		// movss   xmm1, [rbp + 112]
-		// movaps  xmm0, xmm1
-#endif
+		stl::install_hook<ApplyPerkEntries_Buy>();
 		logger::info("Installed buying logic");
 
-		stl::write_thunk_call<ApplyPerkEntries_Sell>(barterMenu.address() + OFFSET(0x534, 0x805));
-
-		// Disable min/maxing of sellMult
-#ifdef SKYRIM_AE
-		// minss xmm0, [rbp+98h] (F3 0F 5D 85 98 00 00 00)
-		//                              vv
-		// movss xmm0, [rbp+98h] (F3 0F 10 85 98 00 00 00)
-		REL::safe_fill(barterMenu.address() + 0x834, 0x10, 1);
-
-		// Erase this:
-		// minss xmm0, cs:gFloatOne (F3 0F 5D 05 36 B3 D8 00)
-		REL::safe_fill(barterMenu.address() + 0x83A, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x83B, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x83C, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x83D, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x83E, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x83F, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x840, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x841, 0x90, 1);
-#else
-		// In SE they don't use maxss instruction and instead do it with ifs, so disabling it is a bit more complicated.
-
-		// Erase this:
-		// movss   xmm1, cs:fMaxSellMult_141DE8470 (F3 0F 10 0D D4 62 59 01)
-		REL::safe_fill(barterMenu.address() + 0x564, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x565, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x566, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x567, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x568, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x569, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x56A, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x56B, 0x90, 1);
-
-		// Erase these:
-		// comiss  xmm1, xmm2			(0F 2F CA)
-		// jb      short loc_1408521A9	(72 03)
-		REL::safe_fill(barterMenu.address() + 0x571, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x572, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x573, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x574, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x575, 0x90, 1);
-
-		// Erase these:
-		// comiss  xmm1, cs:fOne_1415232D8	(0F 2F 0D 28 11 CD 00)
-		// jbe short loc_1408521BB			(76 09)
-		// mov[rbp + 50h + a3], 3F800000h	(C7 45 68 00 00 80 3F)
-		// jmp short loc_1408521C0			(EB 05)
-		REL::safe_fill(barterMenu.address() + 0x579, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x57A, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x57B, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x57C, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x57D, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x57E, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x57F, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x580, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x581, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x582, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x583, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x584, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x585, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x586, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x587, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x588, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x589, 0x90, 1);
-		REL::safe_fill(barterMenu.address() + 0x58A, 0x90, 1);
-
-		// After the above, we should only have (where [rbp+104] is our sellMult):
-		// movss   xmm2, [rbp+104]
-		// movaps  xmm1, xmm2
-		// movss   [rbp+104], xmm1
-#endif
+		stl::install_hook<ApplyPerkEntries_Sell>();
 		logger::info("Installed selling logic");
 	}
 }

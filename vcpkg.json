@@ -4,10 +4,17 @@
   "description": "A mod that makes NPCs Speech skill and perks affect bartering prices",
   "homepage": "https://github.com/adya/NPCs-Learn-to-Barter.git",
   "license": "GPL-3.0",
+  "builtin-baseline": "ee12231b20c95013c6638d845d04c91559a1d1ff",
   "dependencies": [
     "boost-stl-interfaces",
+    "directxmath",
+    "directxtk",
+    "nlohmann-json",
+    "rapidcsv",
     "rsm-binary-io",
+    "simpleini",
     "spdlog",
+    "toml11",
     "xbyak"
   ]
 }

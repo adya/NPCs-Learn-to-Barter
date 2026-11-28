@@ -1,6 +1,10 @@
-[submodule "extern/CommonLibSSE"]
-	path = extern/CommonLibSSE
-	url = https://github.com/powerof3/CommonLibSSE
 [submodule "extern/CLibUtil"]
 	path = extern/CLibUtil
 	url = https://github.com/powerof3/CLibUtil.git
+[submodule "extern/CommonLibSSE-NG"]
+	path = extern/CommonLibSSE-NG
+	url = https://github.com/adya/CommonLibSSE-NG
+	branch = ng
+[submodule "extern/SKSEHooking"]
+	path = extern/SKSEHooking
+	url = https://github.com/adya/SKSEHooking.git

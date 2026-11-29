@@ -61,10 +61,8 @@ namespace NLB::Menu
 				BeginDisabled();
 			}
 
-			PercentSetting("Max surcharge", Options::maxSurcharge, Options::Defaults::maxSurcharge,
-				"How much the difference in Speech can raise or lower fBarterMax, which mostly defines prices for a player with low Speech.");
-			PercentSetting("Max discount", Options::maxDiscount, Options::Defaults::maxDiscount,
-				"How much the difference in Speech can raise or lower fBarterMin, which mostly defines prices for a player with high Speech.");
+			PercentSetting("Max surcharge", Options::maxSurcharge, Options::Defaults::maxSurcharge, "How high merchants with better Speech than yours can surcharge you.");
+			PercentSetting("Max discount", Options::maxDiscount, Options::Defaults::maxDiscount, "How low you can discount merchants whose Speech is worse than yours.");
 
 			if (unused) {
 				EndDisabled();
